@@ -33,7 +33,7 @@
 ## Install
 
 ```bash
-pip install "streamwright-spark[spark]"    # needs Java 11+
+pip install "streamwright-spark[spark]"    # with PySpark, to run Spark on your machine (Java 11+)
 sw connectors -i files
 ```
 

@@ -33,6 +33,7 @@ import hashlib
 import json
 import sys
 from importlib import metadata
+from types import MappingProxyType
 
 __all__ = ["LockError", "build_lock", "check_lock", "dump", "fingerprint", "load"]
 
@@ -54,7 +55,7 @@ def build_lock(
     spark,
     *,
     extra_jars=None,
-    driver_packages=(),
+    driver_packages=MappingProxyType({}),
     emr_release=None,
     python_env=None,
     image=None,
@@ -62,14 +63,14 @@ def build_lock(
 ):
     """
     Pins what the job runs with. Each adapter reports its own packages and jars: there is no table in core.
-    `driver_packages`: the distributions of the connectors the driver runs as call steps (no Spark adapter).
+    `driver_packages`: {distribution: connector key} of the connectors the driver runs as call steps (no Spark adapter).
     """
     minor = ".".join(spark.split(".")[:2])
     packages, jars, missing = {"streamwright-spark": installed("streamwright-spark") or "0.0.0"}, [], []
-    for package in driver_packages:
+    for package, connector in driver_packages.items():
         version = installed(package)
         if version is None:
-            missing.append("%s (pip install %s)" % (package, package))
+            missing.append("%s (streamwright connectors install %s)" % (package, connector))
         else:
             packages[package] = version
     for adapter in adapters_used:

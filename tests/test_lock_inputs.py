@@ -46,11 +46,12 @@ def test_lock_uses_adapter_dependencies_and_install_hint(definition_adapter):
 
 
 def test_connectors_run_as_call_steps_are_pinned_too():
-    built = lock.build_lock("job", [], "3.5.3", driver_packages=["streamwright-google-ads"],
+    built = lock.build_lock("job", [], "3.5.3", driver_packages={"streamwright-google-ads": "google_ads"},
                             installed=lambda name: "1.4" if name == "streamwright-google-ads" else "0.1")
     assert built["packages"] == {"streamwright-google-ads": "1.4", "streamwright-spark": "0.1"}
-    with pytest.raises(lock.LockError, match="pip install streamwright-google-ads"):
-        lock.build_lock("job", [], "3.5.3", driver_packages=["streamwright-google-ads"], installed=lambda name: None)
+    with pytest.raises(lock.LockError, match="streamwright connectors install google_ads"):
+        lock.build_lock("job", [], "3.5.3", driver_packages={"streamwright-google-ads": "google_ads"},
+                        installed=lambda name: None)
 
 
 def test_set_values_reject_missing_equal_sign():
