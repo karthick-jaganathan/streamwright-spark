@@ -1,6 +1,6 @@
 # Connector contract v1 coding standards (docs/design/connector-contract.md §6).
 line-length = 120
-target-version = "py311"
+target-version = "py312"
 extend-exclude = ["docs/_site", "**/build", "**/.venv"]
 
 [lint]

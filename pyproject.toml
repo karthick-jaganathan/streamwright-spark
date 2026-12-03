@@ -17,12 +17,11 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Database",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 # Validation, planning, naming, the state store and the batch loop need only the standard library, PyYAML,
 # streamwright (core) and sqlglot (reads Spark SQL's table reads offline), so `sw spark validate` runs without Spark.
 # The connectors themselves come from the hub: `streamwright connectors install s3 postgres deltalake kafka sqs ...`.
