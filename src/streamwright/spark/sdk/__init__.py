@@ -19,7 +19,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 from streamwright.core.jobs import WriteReceipt
 from streamwright.core.jobs.types import Observation
@@ -43,7 +43,7 @@ class SparkContext:
 
     @property
     def spark(self) -> "SparkSession":
-        return self.runtime.spark
+        return cast("SparkSession", self.runtime.spark)
 
 
 class SparkAdapter(Protocol):

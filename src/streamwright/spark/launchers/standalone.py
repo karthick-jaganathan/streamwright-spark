@@ -67,7 +67,7 @@ class StandaloneLauncher:
         flags = list(argv)
         paths = {os.path.basename(path): path for path in files}
         for index in range(len(flags) - 1):
-            if flags[index] in ("--overlay", "--config"):
+            if flags[index] in ("--overlay", "--config", "--macro-file"):    # the driver runs here
                 flags[index + 1] = paths.get(flags[index + 1], flags[index + 1])
         command = standalone_args(
             (platform or {})["master"], conf, lock, ENTRYPOINT_PATH, driver_argv=driver_argv + flags, files=shipped

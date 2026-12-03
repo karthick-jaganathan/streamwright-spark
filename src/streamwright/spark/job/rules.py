@@ -22,6 +22,7 @@ from types import MappingProxyType
 from streamwright.core.jobs import JobRules
 from streamwright.core.jobs.apply.log import OUTPUT_LOG_FIELD
 from streamwright.core.jobs.apply.rules import check_apply, is_apply_output
+from streamwright.core.jobs.call_cache import CACHE_FIELD, cache_problems
 from streamwright.core.jobs.calls import call_problems, connection_problems, partition_problems
 from streamwright.core.jobs.check.rules import JOB_NAME_PATTERN, NAME_PATTERN, RESERVED_NAMES, input_field, install_hint
 from streamwright.core.jobs.fields import Field
@@ -32,15 +33,17 @@ from streamwright.core.jobs.grammar import (
     OPERATION_FIELD,
     POLICY_FIELD,
 )
+from streamwright.core.jobs.inputs import TIMEZONE_FIELD
 from streamwright.core.jobs.locking import STATE_FIELDS
 from streamwright.core.jobs.log_labels import LOG_FIELD
-from streamwright.core.jobs.lookups.rules import FAN_OUT_FIELD, LOOKUPS_FIELD
+from streamwright.core.jobs.lookups.rules import FAN_OUT_FIELD, LOOKUPS_FIELD, WORK_FIELD
 from streamwright.core.jobs.policy import OUTPUT_POLICY_KEYS, STEP_POLICY_KEYS
 from streamwright.core.jobs.refs import references, walk_strings
 from streamwright.core.jobs.step_log import LOG_KEY, STEP_LOG_FIELD
 from streamwright.core.jobs.write_rules import OutputSpec, WriteTarget, warn_merge_scope
 from streamwright.core.runtime import components
 from streamwright.core.sdk.contract import check_arguments, check_connection
+from streamwright.spark.job.macros import check_macros
 from streamwright.spark.job.runtime_rules import check_platform, check_runtime
 from streamwright.spark.job.vocabulary import BUILTIN_REFERENCES, LIMITS_FIELD, RECORDS_VIEW, storage_level_name
 from streamwright.spark.plan.analysis import dependencies, sql_parameters
@@ -79,7 +82,7 @@ class SparkRules(JobRules):
             "call": ("name", "connection", "service", "method", "arguments", "sql", "persist", "checkpoint", "view",
                      LOG_KEY),
             "source_call": ("name", "connection", "service", "method", "arguments", "request", "async_job",
-                            "partitions", "sql", "persist", "checkpoint", "view", LOG_KEY),
+                            "partitions", "sql", "persist", "checkpoint", "view", LOG_KEY, "cache"),
             "source": ("name", "source", "stream", "config", "partitions", "sql", "persist", "checkpoint", "view",
                        LOG_KEY),
         }
@@ -92,6 +95,11 @@ class SparkRules(JobRules):
         self.builtin_references = _BUILTINS | frozenset(
             token for adapter in self.adapters.values() for token in adapter.template_tokens()
         )
+
+    @staticmethod
+    def macro_problems(paths, base_dir):
+        """The problems of the job's local `macros:` files, read as Spark SQL (spark.job.macros)."""
+        return check_macros(paths, base_dir)[1]
 
     @staticmethod
     def _definition_field(field):
@@ -108,6 +116,7 @@ class SparkRules(JobRules):
             "checkpoint": Field("boolean"),
             "view": Field("string", enum=("local", "global")),
             "partitions": _CALL_FIELDS["partitions"],
+            "cache": CACHE_FIELD,
             "apply": APPLY_FIELD,
             "policy": POLICY_FIELD,
         }
@@ -122,6 +131,7 @@ class SparkRules(JobRules):
                                              "spec.secrets.NAME.lookup"),
             artifacts=Field("object"),
             fan_out=FAN_OUT_FIELD,
+            timezone=TIMEZONE_FIELD,
             log=LOG_FIELD,
         )
         variants = {}
@@ -141,6 +151,10 @@ class SparkRules(JobRules):
             description=_TEXT,
             spec=_object(config=Field("object", values=input_field()), secrets=Field("object", values=input_field()),
                          lookups=LOOKUPS_FIELD),
+            fan_out=WORK_FIELD,
+            macros=Field("array", min_items=1, items=Field("string"),
+                         description="the .sql files of CREATE MACRO statements (Spark SQL) its SQL calls by name, "
+                                     "relative to the job's folder"),
             connections=Field("object", required=True, min_items=1, values=connection),
             steps=Field("array", items=Field("object", fields=dict(
                 item, partitions=_CALL_FIELDS["partitions"], async_job=ASYNC_JOB_FIELD, log=STEP_LOG_FIELD,
@@ -158,12 +172,12 @@ class SparkRules(JobRules):
 
     def source_reference_keys_of(self, step, connections):
         """
-        A call step's `arguments` and `async_job` are rendered by the source engine too (`{{ partition.* }}`,
-        `{{ submit.* }}`), as is a source step's `config` (`{{ partition.* }}`).
+        A call step's `arguments`, `async_job` and `cache` (its `key`) are rendered by the source engine too
+        (`{{ partition.* }}`, `{{ submit.* }}`), as is a source step's `config` (`{{ partition.* }}`).
         """
         kind = self.classify_step(step, connections)[0]
         if kind == "source_call":
-            return self.source_reference_keys | {"arguments", "async_job"}
+            return self.source_reference_keys | {"arguments", "async_job", "cache"}
         if kind == "source":
             return self.source_reference_keys | {"config"}
         return self.source_reference_keys
@@ -265,6 +279,7 @@ class SparkRules(JobRules):
                 problems.append(("missing-key", "a call step needs an `operation:` or an `async_job:`", False))
             elif provider in self.connectors:
                 problems += call_problems(step, connections[step["connection"]])
+                problems += cache_problems(step, connections[step["connection"]])
             problems += partition_problems(step)
         elif kind == "source":
             if "stream" not in step:

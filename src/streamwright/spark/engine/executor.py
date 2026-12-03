@@ -29,6 +29,7 @@ import time
 from pyspark.storagelevel import StorageLevel
 
 from streamwright.core.jobs import ExecutionResult, WriteReceipt, calls
+from streamwright.core.jobs.call_cache import cached_records
 from streamwright.core.jobs.policy import SKIPPED, ExecutionPolicy, classify_transient, guard
 from streamwright.core.jobs.refs import step_columns_used, walk_strings
 from streamwright.core.jobs.step_log import StepLog, log_step_rows
@@ -37,6 +38,7 @@ from streamwright.core.runtime.logs.sql import log_statement
 from streamwright.spark.engine.runtime import StepRuntime
 from streamwright.spark.engine.session import resolve_driver_host
 from streamwright.spark.engine.sources import empty_frame, source_folder
+from streamwright.spark.job.macros import NO_MACROS
 from streamwright.spark.job.vocabulary import RECORDS_VIEW, limit, storage_level_name
 from streamwright.spark.plan import build_plan, role_of
 from streamwright.spark.sdk import SparkContext
@@ -74,17 +76,18 @@ def _tolerated(surface, name):
 
 class SparkExecutor:
     def __init__(self, spark, job, connections, adapters, *, config, limits, state=None, declared_connections=None,
-                 secrets=None, allowed_connectors=None, apply_outputs=(), redact=None, job_location=None):
+                 secrets=None, allowed_connectors=None, apply_outputs=(), redact=None, job_location=None, macros=None):
         """`connections`: resolved by name; `adapters`: definition adapters by provider; `apply_outputs`: the outputs
         that apply connector operations (their rows go to the outbox, like publish outputs').
 
         `declared_connections` (as written, secret references kept), `secrets` and `allowed_connectors` are what
         source-connector call steps hand to the source engine on the driver (contract v1.2 §6a engine reach).
         `redact` scrubs the lines of a step's `log:`; `job_location` (the manifest's path or s3:// URI) is where a
-        relative `source:` folder is found.
+        relative `source:` folder is found; `macros` (spark.job.macros) are expanded in every SQL before it runs.
         """
         self.spark, self.job, self.connections, self.adapters = spark, job, connections, adapters
         self.config, self.limits = config, limits
+        self.macros = macros or NO_MACROS
         self.state = state
         self.declared_connections = dict(declared_connections or {})
         self.secrets = dict(secrets or {})
@@ -94,6 +97,7 @@ class SparkExecutor:
         self.job_location = job_location
         self.source_folders = {}         # a `source:` step's folder, found (or downloaded) once per executor
         self.carry = {}
+        self.batch = None                  # the BatchContext of the batch being run: its time and zone for calls
         self.plan = build_plan(job, adapters)
         self.pinned_steps = set(self.plan.pinned_steps)
         self.accepted_signatures = []
@@ -114,7 +118,7 @@ class SparkExecutor:
         if not driver_host:
             driver_host = "unknown"
         self.params = dict(self.config, batch_id=ctx.batch_id, batch_ts=ctx.batch_ts, driver_host=driver_host)
-        self.carry = manifest.setdefault("carry", {})
+        self.carry, self.batch = manifest.setdefault("carry", {}), ctx
         self.messages = self.spark.createDataFrame(
             [(m["message_id"], m["key"], m["body"], m["headers"], m["timestamp"]) for m in manifest["messages"]],
             "message_id STRING, key STRING, body STRING, headers MAP<STRING,STRING>, timestamp STRING",
@@ -228,7 +232,8 @@ class SparkExecutor:
     # --- steps and outputs -----------------------------------------------------------------------------------
 
     def _sql(self, text):
-        """A step's or output's DataFrame from its SQL (with the job's parameters), its line on streamwright.sql."""
+        """A step's or output's DataFrame from its SQL (macros expanded, the job's parameters), on streamwright.sql."""
+        text = self.macros.expand(text)
         start = time.perf_counter()
         try:
             frame = self.spark.sql(text, args=self.params)
@@ -274,7 +279,8 @@ class SparkExecutor:
         def values(index, part):
             return [value for value in runtime.values(part["from"], part["field"]) if value is not None]
         records = calls.source_records(step, source, plan, calls.partition_scopes(step, values), carry=self.carry,
-                                       secrets=self.secrets, allowed_connectors=self.allowed_connectors)
+                                       secrets=self.secrets, allowed_connectors=self.allowed_connectors,
+                                       batch=self.batch)
         lines = self._record_lines(self._capped(records, step), step)
         if lines is None and columns and not step.get("sql"):
             return empty_frame(self.spark, columns)
@@ -302,19 +308,25 @@ class SparkExecutor:
         """
         declared = self.declared_connections[step["connection"]]
         carry_key = "bookmarks:%s" % step["name"]
-        state = self.carry.get(carry_key)
+        bookmarks = {"state": self.carry.get(carry_key)}
 
         def values(index, part):
             return [value for value in runtime.values(part["from"], part["field"]) if value is not None]
 
-        for scope in calls.partition_scopes(step, values):
+        def produce(scope):
             found, collected = calls.call_records(step, declared, self.config, self.secrets,
-                                                  allowed_connectors=self.allowed_connectors, state=state, scope=scope)
+                                                  allowed_connectors=self.allowed_connectors,
+                                                  state=bookmarks["state"], scope=scope, batch=self.batch)
             yield from found
             if collected.partial:
                 raise ValueError("step %s: the source connector loaded partially" % step["name"])
-            state = collected.state
-        self.carry[carry_key] = state
+            bookmarks["state"] = collected.state
+
+        for scope in calls.partition_scopes(step, values):
+            yield from cached_records(step, scope, lambda scope=scope: produce(scope), job_name=self.job["name"],
+                                      connection=declared, config=self.config, secrets=self.secrets,
+                                      batch=self.batch, store=self.state)
+        self.carry[carry_key] = bookmarks["state"]
 
     def _capped(self, records, step):
         """

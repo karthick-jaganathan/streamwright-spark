@@ -20,6 +20,7 @@
 import os
 from importlib import metadata
 
+from streamwright.core.jobs.lookups import translate_work
 from streamwright.core.runtime import components, plugins
 from streamwright.spark.cli.common import err, load_plugins
 from streamwright.spark.job import check_job, load_job
@@ -79,8 +80,9 @@ def run(args):
         return 2
     spark = args.spark or metadata.version("pyspark")
     adapters, launchers, _ = load_plugins(args.allow_connector)
-    job = load_job(args.job, args.overlay)
-    problems, _ = check_job(job, adapters, launchers)
+    written = load_job(args.job, args.overlay, written=True)
+    job = translate_work(written)
+    problems, _ = check_job(job, adapters, launchers, written=written)
     if problems:
         for text in problems:
             err("error: " + text)

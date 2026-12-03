@@ -23,7 +23,7 @@ from collections.abc import Mapping
 from streamwright.core.jobs import JobReport
 from streamwright.core.jobs import validate_job as validate_shared_job
 from streamwright.core.jobs.grammar import to_internal
-from streamwright.core.jobs.manifest import JobError, load_job_text, merge_overlay
+from streamwright.core.jobs.manifest import JobError, load_job_text, manifest_directory, merge_overlay
 from streamwright.core.runtime import components
 from streamwright.core.validation import Issue
 from streamwright.spark.job.reader import load_job
@@ -35,7 +35,7 @@ from streamwright.spark.runtime import registry
 __all__ = ["validate", "validate_text"]
 
 
-def _validate(raw, *, allow, lock, strict, config):
+def _validate(raw, *, allow, lock, strict, config, base_dir=None):
     discovery = registry.Registry()
     providers = {
         conn["provider"]
@@ -54,7 +54,7 @@ def _validate(raw, *, allow, lock, strict, config):
                 adapter_errors.append(str(exc))
     launchers, launcher_errors = registry.load_all("launcher")
     report = validate_shared_job(raw, lambda job: SparkRules(adapters, launchers, connectors=source_connectors),
-                                 config=config, strict=strict)
+                                 config=config, strict=strict, base_dir=base_dir)
     report.issues.extend(Issue("error", "plugin", text) for text in adapter_errors + launcher_errors)
     job = report.job or raw
     if lock is not None:
@@ -74,25 +74,30 @@ def _validate(raw, *, allow, lock, strict, config):
 
 
 def validate(path_or_mapping, *, overlays=(), allow=None, lock=None, strict=False, config=None) -> JobReport:
-    """Validate a manifest path or mapping, never a YAML text string."""
+    """
+    Validate a manifest path or mapping, never a YAML text string. Core validation gets it as written: it translates
+    a top-level fan_out and tells its problems where the manifest has them; a local manifest's folder is where its
+    `macros:` files are read from.
+    """
     try:
         raw = (
             copy.deepcopy(dict(path_or_mapping))
             if isinstance(path_or_mapping, Mapping)
-            else load_job(path_or_mapping, overlays=overlays)
+            else load_job(path_or_mapping, overlays=overlays, written=True)
         )
         if isinstance(path_or_mapping, Mapping):
             for overlay in overlays:
-                raw = merge_overlay(raw, load_job(overlay))
+                raw = merge_overlay(raw, load_job(overlay, written=True))
     except JobError as exc:
         return JobReport(False, [Issue("error", "unreadable", str(exc))])
-    return _validate(raw, allow=allow, lock=lock, strict=strict, config=config)
+    base_dir = None if isinstance(path_or_mapping, Mapping) else manifest_directory(path_or_mapping)
+    return _validate(raw, allow=allow, lock=lock, strict=strict, config=config, base_dir=base_dir)
 
 
 def validate_text(text, *, overlays=(), allow=None, lock=None, strict=False, config=None) -> JobReport:
     """Validate YAML text explicitly; never guess whether a string is a file path."""
     try:
-        raw = load_job_text(text, overlays=overlays)
+        raw = load_job_text(text, overlays=overlays, written=True)
     except JobError as exc:
         return JobReport(False, [Issue("error", "unreadable", str(exc))])
     return _validate(raw, allow=allow, lock=lock, strict=strict, config=config)

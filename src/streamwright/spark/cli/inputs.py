@@ -19,6 +19,7 @@
 
 from streamwright.core.config import inputs as core_inputs
 from streamwright.core.jobs import inputs as job_inputs
+from streamwright.core.jobs.lookups.picks import split_picks
 from streamwright.spark.cli.common import err, parse_set
 
 __all__ = ["InputError", "config_values", "provided_config", "provided_secrets", "secret_values"]
@@ -36,7 +37,11 @@ def provided_config(args):
 
 
 def config_values(job, args):
-    return job_inputs.effective_config(job, provided_config(args))
+    """
+    The typed config values given; one for an input bound to a fan-out item picks items (checked here, applied by the
+    driver's lookups).
+    """
+    return job_inputs.effective_config(job, split_picks(job, provided_config(args))[1])
 
 
 def provided_secrets(job, args):

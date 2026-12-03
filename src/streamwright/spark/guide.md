@@ -80,6 +80,11 @@ steps")`). Each part's `operation:` is a call (SDK connectors) or an HTTP reques
 `records` like a call's and count toward `call_records`. Call steps have no windows: set the range with
 `{{ config.* }}` or partitions.
 
+A call step's `cache: {scope: session | store, ttl, stale, key}` keeps the records its call fetched (before `sql`) and
+replays them for the same call, in this run (session) or, through the state store, in later runs too (store, `ttl`
+required): as DuckDBJob's (`get_engine_guide("DuckDBJob", "Call steps")`). Lookups' `files` and `sql` kinds work
+as DuckDBJob's too.
+
 ```yaml
 - name: report
   connection: ads                   # provider: microsoft_ads
@@ -130,19 +135,46 @@ stream (incremental windows, lookback, bookmarks), or shared with other jobs.
   job manifest is itself an `s3://` URI, a relative path is resolved under the manifest's prefix (never outside its
   bucket). The driver downloads an `s3://` folder's YAML files (`source.yaml`, `streams/*.yaml`), up to 5 MiB in all.
 
+## Macros
+
+`macros:` lists `.sql` files of `CREATE MACRO name(parameters) AS expression` statements, in **Spark SQL**, relative to
+the job's folder (local, or the `s3://` prefix of an `s3://` manifest). Spark has no SQL macros, so the job's SQL is
+expanded before Spark runs it: each call becomes the macro's body, its parameters replaced by the call's arguments; the
+rest of the query stays as written.
+
+```sql
+CREATE MACRO from_micros(v) AS round(CAST(v AS BIGINT) * 0.000001, 2);
+CREATE MACRO status_code(network, status) AS coalesce(
+  try_element_at(try_element_at(map('google_ads', map('ENABLED', 'live', 'PAUSED', 'paused')), network), status),
+  CASE WHEN status IS NOT NULL THEN raise_error(concat('status_code: no code for ', status)) END);
+```
+
+- A body is one expression over its parameters (a lambda's own variables aside), built-in functions and the macros
+  made before it: no other column, `:name` parameter, table, subquery or overload. Names are defined once, are not SQL
+  keywords (nor, for a parameter, a unit such as `day`), and are not a Spark function's (`validate` refuses the names
+  sqlglot knows; a run refuses the others its session has). A call with the wrong number of arguments fails.
+- Alias a macro call in a select list (`from_micros(cost) AS cost`): Spark names an unaliased column after the
+  expanded text.
+- A DuckDBJob's macro files are DuckDB SQL: a job moved between engines needs its macros rewritten (`MAP {...}` is
+  `map(...)` here, `error()` is `raise_error()`).
+- `validate` reads local macro files. A cluster launch ships them with the job (`--files`, like overlays): their file
+  names must differ. The run log names each file with its sha256. A source step uses its source's own (DuckDB) macros.
+
 ## Apply outputs (writes to a vendor API)
 
 An output whose connection is a connector (no Spark adapter) and whose `operation:` is one of its apply
 operations - Google Ads `*Service.mutate_*`, `ConversionUploadService.upload_click_conversions`, ... - sends its rows
 to the vendor, one operation per row (`sql` gives the rows; they are collected on the driver, at most
 `runtime.limits.apply_rows`, default 100000). The shape, policies and delivery are DuckDBJob's, shared:
-`apply: {chunk_size, on_row_error: fail|continue, nulls: error|skip_field|clear, on_unknown: hold|reconcile,
-allow_remove}`, `policy: {retry, rate_limit}` and `log: {sql, message, level, max_rows}` (once the rows are sent, a
-line per row of a SELECT over the output's results: its columns and `outcome.status|error_code|error_message|result|row`);
+`apply: {chunk_size, on_row_error: fail|continue, error_threshold, error_rules, nulls: error|skip_field|clear,
+on_unknown: hold|reconcile, allow_remove}`, `policy: {retry, rate_limit}` and `log: {sql, message, level, max_rows}`
+(or a list of them; once the rows are sent, a line per row of a SELECT over the output's results: its columns and
+`outcome.status|error_code|error_message|result|row|tag|then|error`);
 rows are committed to the outbox with the batch, each chunk is marked in flight
 before its call and every row's outcome kept (`streamwright state show --url URL JOB_ID`). A call cut short is sent
 again for an idempotent operation, else held until `streamwright state resend|skip --url URL JOB_ID` (MCP:
-`get_engine_guide("duckdb", "Apply outputs")` has the details).
+`get_engine_guide("duckdb", "Apply outputs")` has the details). No SparkJob output reads an apply output's results
+(a DuckDBJob's can, to record what was sent): `validate` refuses it.
 
 ## File names
 
@@ -178,11 +210,18 @@ step may collect on the driver per batch, over all its partition scopes; DuckDBJ
 its table in chunks and has no such cap). A call step that passes `call_records` fails as soon as it does, before
 reading on, naming the step and the count reached; any other key is an error naming the Spark engine.
 
+A read's `path` (`object.read`) may hold dates that list only recent folders, as on DuckDBJob: `{today:%Y%m%d}`,
+`{day:%Y%m%d}` with `days: {last: N}`, `{hour:%H}` with `hours: {last: N}`, `{folder}` with
+`folders: {newest: N, match: REGEX}` (folders read with Hadoop's listStatus, the pick pinned in the batch). Dates are
+the batch's time in the read's `timezone`, else `runtime.timezone` (UTC); so are file names' `{today}` and `{now}`
+and config `today`/`-1d`. A window's path that matches nothing is empty. Spark SQL keeps its own time zone
+(`spark.sql.session.timeZone` in `runtime.spark.conf`).
+
 ## Execution policy
 
 Steps and outputs take the one execution-policy vocabulary in their `policy:` group (the same
 keys and defaults as a source stream's `policy:` and a DuckDBJob's): `retry {max_attempts,
-backoff, max_delay, codes}`, `rate_limit {requests, per}`, `page_size` (call steps; an HTTP
+backoff, max_delay, codes}`, `rate_limit {requests, per, shared_by}`, `page_size` (call steps; an HTTP
 step's `paginator` is in its `operation:`), `timeout`, and `on_error: fail | skip | warn`. A transient read or write retries through the one shared
 retry; `on_error` `skip`/`warn` tolerate a failed step or output (`fail` is the default).
 A key the Spark engine does not honour on a surface is an `unsupported-argument` error
@@ -216,7 +255,9 @@ The driver's log lines carry the same log context and `runtime.log.labels` as a 
 
 `runtime.state` is `sqlite: PATH` (beside the job when relative; absolute on remote
 platforms) or `connection: NAME` of a PostgreSQL or MySQL connection (`schema`, default
-`streamwright`; the driver uses psycopg or PyMySQL for it, Spark uses JDBC for data), plus
+`streamwright`; the driver uses psycopg or PyMySQL for it, Spark uses JDBC for data); without either, the run keeps its
+batches in a SQLite database in memory, as a DuckDBJob does (nothing is kept after the run, so a run refuses a job key
+and `--state-lock-policy` / `--state-lock-timeout` then). Plus
 `ttl_seconds`, `scope`, `lock`, `job_key`, `failed_job_policy` (what the next run does with
 a failed batch: `abandon`, the default, gives it up, its error kept, and runs on; `retry`
 resumes it from where it failed, with its pinned inputs, while it has been started fewer

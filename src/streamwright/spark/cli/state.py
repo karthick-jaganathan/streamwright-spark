@@ -28,8 +28,12 @@ __all__ = ["open_store"]
 
 
 def open_store(resolved, connections, adapters, base_dir):
-    """The bookkeeping store named by runtime.state: a sqlite file, or the connection's own adapter."""
-    state = resolved["runtime"]["state"]
+    """
+    The bookkeeping store named by runtime.state: a sqlite file, or the connection's own adapter. Without one (no
+    runtime.state, or neither `sqlite` nor `connection` in it), a SQLite database in memory, as a DuckDBJob has: the
+    run's batches are kept while it runs, not after (so the run refuses a job key and --state-lock-*).
+    """
+    state = resolved["runtime"].get("state") or {}
     if "sqlite" in state:
         path = state["sqlite"]
         if resolved["runtime"]["platform"]["type"] != "local" and not os.path.isabs(path):
@@ -37,6 +41,10 @@ def open_store(resolved, connections, adapters, base_dir):
         if path != ":memory:" and not os.path.isabs(path):
             path = os.path.join(base_dir or os.getcwd(), path)
         return open_sqlite(path)
+    if not state.get("connection"):
+        store = open_sqlite(":memory:")
+        store.target = "sqlite in memory (no runtime.state)"
+        return store
     conn = connections[state["connection"]]
     connect, dialect = adapters[conn.provider].state_connection(conn.auth)
     schema = state.get("schema", "streamwright")

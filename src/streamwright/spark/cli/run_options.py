@@ -31,7 +31,7 @@ from streamwright.core.cli.jobs import (
     add_lock_arguments,
     batch_problems,
 )
-from streamwright.core.cli.log_options import add_log_options
+from streamwright.core.cli.log_options import add_log_options, add_run_log_options
 from streamwright.core.runtime import logs
 from streamwright.spark.contracts import LAUNCHER_OWNED_CONF
 
@@ -63,6 +63,7 @@ def add_arguments(parser):
              "runtime.spark.conf spark.log.level, else Spark's); --log-level sets streamwright's loggers",
     )
     add_log_options(parser)
+    add_run_log_options(parser)                   # the driver's file (a cluster's driver: its STREAMWRIGHT_LOG_DIR)
     parser.add_argument("--lock", metavar="FILE",
                         help="the dependency lock file (written by sw spark lock) to verify package and Spark versions "
                              "against; not runtime.state.lock (see --state-lock-policy)")
@@ -84,6 +85,8 @@ def add_arguments(parser):
                              "batches' job ids, each output's rows and files, and the error; a bare --summary logs it "
                              "as one INFO line of compact JSON (event run_summary)")
     parser.add_argument("--driver", action="store_true", help=argparse.SUPPRESS)  # set by the launchers
+    # a cluster driver's macro files, where its launcher left them (rewritten as --overlay is): set by the launchers
+    parser.add_argument("--macro-file", action="append", default=[], help=argparse.SUPPRESS)
 
 
 def check_options(args, platform):
@@ -95,6 +98,8 @@ def check_options(args, platform):
         problems.append("--detach submits to a cluster: the job's platform is local")
     if args.log_config and not local and not args.driver:
         problems.append("--log-config is a local file: give the driver's logging with --log, --log-level")
+    if getattr(args, "macro_file", None) and not getattr(args, "driver", False):
+        problems.append("--macro-file is set by the launchers for a cluster's driver: a job lists its files in macros")
     return problems
 
 
@@ -117,6 +122,8 @@ def driver_flags(args):
         flags += ["--set", item]
     if args.config:
         flags += ["--config", os.path.basename(args.config)]
+    for location in getattr(getattr(args, "macros", None), "locations", ()):     # the job's, as load_macros read them
+        flags += ["--macro-file", os.path.basename(location.rstrip("/"))]
     flags += (
         ["--follow"]
         if args.follow

@@ -1,9 +1,27 @@
-# StreamWright Spark
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://docs.streamwright.net/img/readme/logo-dark-mode.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://docs.streamwright.net/img/readme/logo.svg">
+    <img alt="StreamWright" src="https://docs.streamwright.net/img/readme/logo-tile.svg" height="92">
+  </picture>
+</div>
+<p align="center">
+  <a href="https://pypi.org/project/streamwright-spark/"><img src="https://img.shields.io/pypi/v/streamwright-spark.svg" alt="PyPI"></a>
+  <a href="https://pypi.org/project/streamwright-spark/"><img src="https://img.shields.io/pypi/pyversions/streamwright-spark.svg" alt="Python"></a>
+  <a href="https://pypi.org/project/streamwright-spark/"><img src="https://img.shields.io/pypi/l/streamwright-spark.svg" alt="License"></a>
+  <a href="https://docs.streamwright.net/spark/overview/"><img src="https://img.shields.io/badge/docs-streamwright.net-brightgreen.svg" alt="Docs"></a>
+</p>
+<p align="center">
+  <a href="https://streamwright.net">streamwright.net</a>
+  ·
+  <a href="https://docs.streamwright.net/spark/overview/">Spark documentation</a>
+  ·
+  <a href="https://pypi.org/project/streamwright/">StreamWright</a>
+  ·
+  <a href="https://github.com/karthick-jaganathan/streamwright-spark">GitHub</a>
+</p>
 
-[![PyPI](https://img.shields.io/pypi/v/streamwright-spark.svg)](https://pypi.org/project/streamwright-spark/)
-[![Python](https://img.shields.io/pypi/pyversions/streamwright-spark.svg)](https://pypi.org/project/streamwright-spark/)
-[![License](https://img.shields.io/pypi/l/streamwright-spark.svg)](https://pypi.org/project/streamwright-spark/)
-[![Docs](https://img.shields.io/badge/docs-streamwright.net-brightgreen.svg)](https://docs.streamwright.net/spark/overview/)
+# StreamWright Spark
 
 `kind: SparkJob` for [StreamWright](https://pypi.org/project/streamwright/): declarative batch pipelines on Apache Spark.
 

@@ -44,7 +44,7 @@ FORCE_DEPS ?= false
 # Temporary directory for building and staging distribution wheels and sdists
 DIST_DIR = /tmp/sdist/streamwright-spark
 
-.PHONY: help install uninstall verify clean clean-dist build lint test pytest \
+.PHONY: help install uninstall verify clean clean-dist build lint typecheck test pytest \
 	validate validate-order-files validate-partner-orders validate-google-ads up down logs seed-order-files \
 	seed-partner-orders \
 	lakehouse publish-s3 submit-order-files submit-partner-orders trino
@@ -160,6 +160,13 @@ verify:          ## verify streamwright-spark installation
 lint:            ## check all source and tests
 	$(RUFF) check .
 	$(PYTHON) scripts/check_code_standards.py --strict src tests
+
+# The typed public SDK (streamwright docs/design/connector-contract.md section 7), against core's sources
+MYPY ?= $(PYTHON) -m mypy
+CORE_SRC ?= $(abspath ../streamwright/core/src)
+typecheck:       ## mypy --strict on streamwright.spark.sdk (CORE_SRC: a streamwright checkout's core/src)
+	cd src && MYPYPATH=$(CORE_SRC) $(MYPY) --strict --namespace-packages --explicit-package-bases \
+		--follow-imports=silent -p streamwright.spark.sdk
 
 # Run the full unit test suite after the lint gate.
 test: lint       ## run unit tests with pytest

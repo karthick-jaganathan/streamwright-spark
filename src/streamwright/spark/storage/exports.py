@@ -116,6 +116,7 @@ def write_split_export(spark, frame, ctx, output, arguments, *, root_uri, file_t
             ctx.batch_ts,
             ctx.batch_id,
             constants={"driver_host": ctx.engine_metadata.get("driver_host") or ""},
+            timezone=getattr(ctx, "timezone", None),
         )
         published = _publish(
             fs, path_cls, staging, root_uri, splits, names=names, on_exists=arguments.get("on_exists", "error")

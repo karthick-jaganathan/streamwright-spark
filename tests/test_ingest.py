@@ -62,8 +62,8 @@ def mapping_rows():
         {"prefix": "s3a://l/a/", "header": "timestamp", "canonical": "event_ts", "type": "timestamp", "required": True},
         {
             "prefix": "s3a://l/a/",
-            "header": "AMO ID (evar8)",
-            "canonical": "amo_id",
+            "header": "Click ID (dim8)",
+            "canonical": "click_id",
             "type": "string",
             "required": False,
         },
@@ -71,8 +71,8 @@ def mapping_rows():
         {"prefix": "s3a://l/b/", "header": "timestamp", "canonical": "event_ts", "type": "timestamp", "required": True},
         {
             "prefix": "s3a://l/b/",
-            "header": "AMO_ID (evar18)",
-            "canonical": "amo_id",
+            "header": "Click_ID (dim18)",
+            "canonical": "click_id",
             "type": "string",
             "required": False,
         },
@@ -84,7 +84,7 @@ def mapping_rows():
 def vocabulary_rows():
     return [
         {"name": "event_ts", "type": "timestamp"},
-        {"name": "amo_id", "type": "string"},
+        {"name": "click_id", "type": "string"},
         {"name": "revenue", "type": "double"},
     ]
 
@@ -93,15 +93,15 @@ class Groups(unittest.TestCase):
     def test_two_clients_two_headers(self):
         files = ["s3a://l/a/1.csv", "s3a://l/a/2.csv", "s3a://l/b/1.csv"]
         headers = {
-            "s3a://l/a/1.csv": ["timestamp", "AMO ID (evar8)", "revenue", "junk"],
-            "s3a://l/a/2.csv": ["timestamp", "AMO ID (evar8)", "revenue", "junk"],
-            "s3a://l/b/1.csv": ["timestamp", "AMO_ID (evar18)", "Revenue"],
+            "s3a://l/a/1.csv": ["timestamp", "Click ID (dim8)", "revenue", "junk"],
+            "s3a://l/a/2.csv": ["timestamp", "Click ID (dim8)", "revenue", "junk"],
+            "s3a://l/b/1.csv": ["timestamp", "Click_ID (dim18)", "Revenue"],
         }
         groups, rejects = plan_groups(files, mapping_rows(), headers)
         self.assertEqual(rejects, [])
         self.assertEqual([len(g.files) for g in groups], [2, 1])
-        self.assertEqual([c[1] for c in groups[0].columns], ["event_ts", "amo_id", "revenue"])
-        self.assertEqual([c[0] for c in groups[1].columns], ["timestamp", "AMO_ID (evar18)", "Revenue"])
+        self.assertEqual([c[1] for c in groups[0].columns], ["event_ts", "click_id", "revenue"])
+        self.assertEqual([c[0] for c in groups[1].columns], ["timestamp", "Click_ID (dim18)", "Revenue"])
 
     def test_longest_prefix_wins(self):
         groups, rejects = plan_groups(["s3a://l/b/vip/1.csv"], mapping_rows(), {"s3a://l/b/vip/1.csv": ["ts", "x"]})
@@ -223,7 +223,7 @@ class Groups(unittest.TestCase):
     def test_group_limit(self):
         files = ["s3a://l/a/%d.csv" % i for i in range(3)]
         headers = {f: ["timestamp"] + ["revenue"] * i for i, f in enumerate(files)}
-        headers["s3a://l/a/2.csv"] = ["timestamp", "revenue", "AMO ID (evar8)"]
+        headers["s3a://l/a/2.csv"] = ["timestamp", "revenue", "Click ID (dim8)"]
         with self.assertRaises(IngestError):
             plan_groups(files, mapping_rows(), headers, max_groups=1)
 
@@ -307,7 +307,7 @@ class FormatResolution(unittest.TestCase):
 class SchemaDrift(unittest.TestCase):
     def test_drift_on_unmapped_column_warn(self):
         files = ["s3a://l/a/1.csv"]
-        headers = {"s3a://l/a/1.csv": ["timestamp", "AMO ID (evar8)", "revenue", "promo_code"]}
+        headers = {"s3a://l/a/1.csv": ["timestamp", "Click ID (dim8)", "revenue", "promo_code"]}
         groups, rejects, reports = plan_groups(
             files, mapping_rows(), headers, on_unmapped_column="warn", return_reports=True
         )
@@ -317,11 +317,11 @@ class SchemaDrift(unittest.TestCase):
         rep = reports[0]
         self.assertEqual(rep.status, "drift")
         self.assertEqual(rep.unmapped, ["promo_code"])
-        self.assertEqual(sorted(rep.mapped), ["amo_id", "event_ts", "revenue"])
+        self.assertEqual(sorted(rep.mapped), ["click_id", "event_ts", "revenue"])
 
     def test_drift_on_unmapped_column_reject(self):
         files = ["s3a://l/a/1.csv"]
-        headers = {"s3a://l/a/1.csv": ["timestamp", "AMO ID (evar8)", "revenue", "promo_code"]}
+        headers = {"s3a://l/a/1.csv": ["timestamp", "Click ID (dim8)", "revenue", "promo_code"]}
         groups, rejects, reports = plan_groups(
             files, mapping_rows(), headers, on_unmapped_column="reject", return_reports=True
         )
@@ -332,7 +332,7 @@ class SchemaDrift(unittest.TestCase):
 
     def test_drift_on_signature_change(self):
         files = ["s3a://l/a/1.csv"]
-        headers = {"s3a://l/a/1.csv": ["timestamp", "revenue"]}  # missing optional AMO ID
+        headers = {"s3a://l/a/1.csv": ["timestamp", "revenue"]}  # missing optional Click ID
         old_hash = "different_hash_123"
         prev_sigs = {"s3a://l/a/": old_hash}
 
@@ -341,7 +341,7 @@ class SchemaDrift(unittest.TestCase):
         )
         self.assertEqual(rejects, [])
         self.assertEqual(reports[0].status, "drift")
-        self.assertEqual(reports[0].missing_optional, ["amo_id"])
+        self.assertEqual(reports[0].missing_optional, ["click_id"])
 
     def test_ok_status_when_matching_previous_signature(self):
         files = ["s3a://l/a/1.csv"]
@@ -673,6 +673,27 @@ class SparkMicrobatchTests(unittest.TestCase):
             assert rows[0]["revenue"] == 10.5 and rows[0]["_row_errors"] == []
             assert "event_ts" in rows[1]["_row_errors"]       # the required column was missing in the second row
 
+    def test_read_files_expands_a_days_window_and_newest_folders_in_the_batchs_time_zone(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for folder, value in (("20261127", 1), ("20261129", 2), ("20250101", 3), ("tmp", 9)):
+                os.makedirs(os.path.join(tmpdir, "conv", folder))
+                with open(os.path.join(tmpdir, "conv", folder, "feed.csv"), "w") as handle:
+                    handle.write("id\n%d\n" % value)
+            # 20:15 UTC on the 28th is 01:45 on the 29th in Kolkata: the last 3 days are the 27th to the 29th
+            ctx = BatchContext("b-1", 1, "2026-11-28T20:15:00Z", "job", 1, "store-id", {}, timezone="Asia/Kolkata")
+            runtime = StepRuntime(self.spark, ctx, {}, {}, {}, limits={})
+            location = FileLocation((tmpdir,), "file", "file")
+
+            def ids(name, arguments):
+                arguments = dict(arguments, format="csv", options={"header": True})
+                frame = read_files(SparkContext(runtime, name, {}), arguments, location=location)
+                return sorted(int(row["id"]) for row in frame.select("id").collect())
+
+            assert ids("days", {"path": "conv/{day:%Y%m%d}/*.csv", "days": {"last": 3}}) == [1, 2]   # no 28th
+            assert ids("newest", {"path": "conv/{folder}/*.csv", "folders": {"newest": 2, "match": r"\d{8}"}}) == [
+                1, 2]
+            assert runtime.pinned["folders:newest"] == {"conv/": ["20261127", "20261129"]}
+
     def test_read_groups_with_column_groups(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             f1 = os.path.join(tmpdir, "f1.csv")
@@ -884,30 +905,32 @@ class Vocabulary(unittest.TestCase):
     def test_path_regex_and_regex_validations(self):
         # Valid path_regex and regex
         check_vocabulary(
-            [{"path_regex": r".*/orders_.*\.csv$", "regex": r"(?i)^order.*", "canonical": "amo_id", "type": "string"}],
+            [{"path_regex": r".*/orders_.*\.csv$", "regex": r"(?i)^order.*", "canonical": "click_id",
+              "type": "string"}],
             vocabulary_rows(),
         )
 
         # Invalid path_regex syntax
         with self.assertRaises(IngestError) as caught:
             check_vocabulary(
-                [{"path_regex": "[invalid(", "header": "h", "canonical": "amo_id", "type": "string"}], vocabulary_rows()
+                [{"path_regex": "[invalid(", "header": "h", "canonical": "click_id", "type": "string"}],
+                vocabulary_rows(),
             )
         self.assertIn("invalid path_regex", str(caught.exception))
 
         # Invalid header regex syntax
         with self.assertRaises(IngestError) as caught:
             check_vocabulary(
-                [{"prefix": "p", "regex": "*bad", "canonical": "amo_id", "type": "string"}], vocabulary_rows()
+                [{"prefix": "p", "regex": "*bad", "canonical": "click_id", "type": "string"}], vocabulary_rows()
             )
         self.assertIn("invalid regex", str(caught.exception))
 
         # A plain list now applies to every file without a selector.
-        check_vocabulary([{"header": "h", "canonical": "amo_id", "type": "string"}], vocabulary_rows())
+        check_vocabulary([{"header": "h", "canonical": "click_id", "type": "string"}], vocabulary_rows())
 
         # Missing both header and regex
         with self.assertRaises(IngestError) as caught:
-            check_vocabulary([{"prefix": "p", "canonical": "amo_id", "type": "string"}], vocabulary_rows())
+            check_vocabulary([{"prefix": "p", "canonical": "click_id", "type": "string"}], vocabulary_rows())
         self.assertIn("must specify either header or regex", str(caught.exception))
 
     def test_unknown_name_and_type_mismatch(self):
@@ -930,7 +953,7 @@ class Vocabulary(unittest.TestCase):
 
 class Header(unittest.TestCase):
     def test_header_with_bom_and_quotes(self):
-        self.assertEqual(parse_header('\ufeff"AMO ID (evar8)", revenue ,x'), ["AMO ID (evar8)", "revenue", "x"])
+        self.assertEqual(parse_header('\ufeff"Click ID (dim8)", revenue ,x'), ["Click ID (dim8)", "revenue", "x"])
         self.assertEqual(parse_header("a\tb", "\t"), ["a", "b"])
 
 
