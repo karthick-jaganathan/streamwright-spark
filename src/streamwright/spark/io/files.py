@@ -17,11 +17,12 @@
 
 """
 Object-store files for the `spark` engine, composed by a connector's Spark adapter (the counterpart of
-`streamwright.core.io.files`): a FileLocation (a connection's roots and URL schemes), reads with pinned discovery and
-schema harmonization, writes and split exports. What Spark supports of the file operations: CAPABILITIES
-(`file_rules`, importable without pyspark).
+`streamwright.core.io.files`): a FileLocation (a connection's roots and URL schemes), reads with pinned discovery,
+schema harmonization and date windows in paths (streamwright.core.jobs.path_windows), writes and split exports. What
+Spark supports of the file operations: CAPABILITIES (`file_rules`, importable without pyspark).
 """
 
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,7 +30,10 @@ from types import MappingProxyType
 
 from pyspark.sql import Observation, functions
 
+from streamwright.core.io.listing import resolve_prefix
 from streamwright.core.jobs import naming
+from streamwright.core.jobs.path_windows import expand_paths, has_window
+from streamwright.core.jobs.refs import step_columns_used
 from streamwright.core.jobs.types import Observation as ReceiptObservation
 from streamwright.spark.io.file_rules import CAPABILITIES, OPTION_NAMES, check_read, check_write
 from streamwright.spark.sdk import SparkContext, WriteReceipt
@@ -38,6 +42,7 @@ from streamwright.spark.storage.paths import StorageError, check_path, spark_tex
 
 __all__ = ["CAPABILITIES", "FileLocation", "check_read", "check_write", "read_files", "spark_options", "write_files"]
 
+LOG = logging.getLogger("streamwright.spark")
 _FORMATS = MappingProxyType({"csv": "csv", "tsv": "csv", "json": "json", "jsonl": "json", "parquet": "parquet"})
 
 
@@ -161,10 +166,42 @@ def _plan_read(context, paths, arguments, options, location):
     return groups, rejects, reports
 
 
+def _windowed(context, arguments, location):
+    """
+    The paths of a read with date windows (path_windows), in the batch's time zone; the {folder}s picked once and
+    pinned. A window's path that matches nothing is left out; other paths go on to on_missing.
+    """
+    runtime, ctx = context.runtime, context.runtime.ctx
+    key = "folders:" + context.name
+    chosen = dict(runtime.pinned.get(key) or {})
+    texts = [arguments["path"]] if isinstance(arguments["path"], str) else list(arguments["path"])
+    windows = expand_paths(
+        texts,
+        arguments,
+        batch_ts=ctx.batch_ts,
+        timezone=ctx.timezone,
+        list_folders=lambda prefix: runtime.folders(location.to_hadoop(resolve_prefix(location.resolve_path, prefix))),
+        chosen=chosen,
+    )
+    if chosen:
+        runtime.pinned[key] = chosen
+    found = []
+    for window in windows:
+        path = location.resolve_path(window.path)
+        if window.window is None or runtime.exists(location.to_hadoop(path)):
+            found.append(path)
+        else:
+            LOG.info("step %s: no file for %s (%s)", context.name, window.window, window.path)
+    return found
+
+
 def read_files(context: SparkContext, arguments, *, location: FileLocation):
     """Read authorized files with pinned discovery and the shared schema-harmonization planner."""
     runtime = context.runtime
-    paths = [location.resolve_path(path) for path in runtime.path_values(arguments["path"])]
+    if has_window(arguments) and not (isinstance(arguments["path"], str) and step_columns_used(arguments["path"])):
+        paths = _windowed(context, arguments, location)
+    else:
+        paths = [location.resolve_path(path) for path in runtime.path_values(arguments["path"])]
     options = spark_options("csv", arguments.get("options"))
     pinned_key = "ingest:" + context.name
     if pinned_key in runtime.pinned:

@@ -17,10 +17,17 @@
 
 """Spark CLI submission flags and credential-safe previews."""
 
+import glob
+import gzip
+import json
+import logging
+import sys
 from types import SimpleNamespace
 
 import pytest
 
+from streamwright.core.jobs.lookups import LookupFailedError
+from streamwright.core.jobs.lookups.passes import PassOutcome
 from streamwright.core.runtime import logs
 from streamwright.core.runtime.logs.lines import utc_now
 from streamwright.spark.cli import main
@@ -178,6 +185,8 @@ def test_options_that_do_not_apply_to_the_run_are_refused():
     assert _check_options(arguments(interval="1d", follow=True, detach=True, log_config=None), remote) == []
     assert _check_options(arguments(interval=None, max_messages=-1, detach=False, log_config=None), local) == [
         "--max-messages cannot be negative (0: only resume and relay)"]
+    assert _check_options(arguments(interval=None, detach=False, log_config=None, macro_file=["codes.sql"]), local) == [
+        "--macro-file is set by the launchers for a cluster's driver: a job lists its files in macros"]
     assert _check_options(arguments(interval=None, detach=False, log_config=None,
                                      conf=["spark.executor.memory=4g", "executor.cores=2", "spark.sql.x",
                                            "spark.master=local[2]"]), local) == [
@@ -208,6 +217,52 @@ def test_driver_flags_forward_the_log_options_and_the_summary():
                  ["--max-job-attempts", "5"], ["--fan-out-on-failure", "stop"]):
         assert any(flags[i:i + 2] == pair for i in range(len(flags)))
     assert flags[-1] == "--summary" and "--allow-lookup-exec" in flags
+
+
+def test_a_run_on_the_driver_writes_its_own_log_file_and_a_cluster_driver_takes_its_own(tmp_path, monkeypatch):
+    def drive(job, adapters, args, config, lock, *, outcome, leases):
+        logging.getLogger("streamwright.spark").warning("driving %s", job["name"])
+        return 0
+
+    monkeypatch.setattr(run_module, "_drive", drive)
+    args = arguments(interval=None, log_dir=str(tmp_path), log_max_size=None, log_retention=None)
+    assert run_module._run_here({"name": "demo.spark"}, {}, args, {}, None, outcome={}) == 0
+    [found] = glob.glob(str(tmp_path / "*" / "*" / "*" / "demo.spark.sw_*.log.gz"))
+    with gzip.open(found, "rt") as stream:
+        lines = [json.loads(line) for line in stream]
+    assert [line["message"] for line in lines if line["logger"] == "streamwright.spark"] == ["driving demo.spark"]
+    assert "--log-dir" not in _driver_flags(args)      # a path of this host: a cluster's driver has its own
+    # through `sw spark run`: the run takes the command's request id, its log names the command and its exit code
+    monkeypatch.setattr(run_module, "_run", lambda found: run_module._run_here({"name": "demo.spark"}, {}, found, {},
+                                                                               None, outcome={}))
+    monkeypatch.setattr(sys, "argv", ["/opt/bin/sw", "spark", "run", "job.yaml"])
+    args = arguments(interval=None, log_dir=str(tmp_path / "command"), log_max_size=None, log_retention=None, log=[],
+                     log_format=None, log_config=None, log_max_chars=None)
+    assert run_module.run(args) == 0
+    [found] = glob.glob(str(tmp_path / "command" / "*" / "*" / "*" / "demo.spark.sw_*.log.gz"))
+    with gzip.open(found, "rt") as stream:
+        lines = [json.loads(line) for line in stream]
+    messages = [line["message"] for line in lines]
+    assert messages[2] == "Running command sw spark run job.yaml" and messages[-4:-2] == ["Exit code 0", "Succeeded."]
+    assert {line["request_id"] for line in lines} == {args.request_id}
+
+
+def test_a_nested_fan_out_summary_holds_each_account_s_feeds():
+    class Store:
+        def get_receipts(self, job, batch):
+            return {"out": {"rows": 1, "destination": "/lake/out", "files": [], "already_committed": False}}
+
+    runner = SimpleNamespace(processed=["j-00000001"], job_name="j", scope="feed:f1", skipped=False, error=None)
+    feed = PassOutcome("f1", 0, {"runner": runner, "store": Store()}, name="feed")
+    unlisted = PassOutcome("b", error=LookupFailedError("cannot list the feeds"), name="account", passes=[],
+                           started=True)
+    outcome = {"job": "j", "passes": [PassOutcome("a", name="account", passes=[feed], started=True), unlisted],
+               "fan_out": {"over": "accounts", "as": "account", "fan_out": {"over": "feeds", "as": "feed"}}}
+    summary = _summary(arguments(), outcome, utc_now(), 1, None)
+    assert [(entry["item"], entry["status"], [found["item"] for found in entry["passes"]])
+            for entry in summary["passes"]] == [("a", "ok", ["f1"]), ("b", "failed", [])]
+    assert summary["passes"][1]["error"] == "LookupFailedError: cannot list the feeds"
+    assert summary["job_ids"] == ["j-00000001"] and summary["fan_out"]["fan_out"]["as"] == "feed"
 
 
 def test_the_summary_reports_batches_outputs_and_status():
@@ -263,8 +318,22 @@ def test_a_run_leases_for_runtime_state_ttl_seconds(monkeypatch, tmp_path):
            "runtime": {"state": {"sqlite": str(tmp_path / "state.db"), "ttl_seconds": 45},
                        "platform": {"type": "local"}}}
     args = arguments(job=str(tmp_path / "job.yaml"), interval=None)
-    assert run_module._drive_one(job, {}, args, {}, {}, lock=None, outcome={}) == 0
+    assert run_module._drive_one(job, {}, args, {}, {}, lock=None, outcome={}, leases=None) == 0
     assert captured["lease_seconds"] == 45
+
+
+def test_a_run_whose_state_is_in_memory_refuses_a_job_key_and_the_state_lock_options(caplog):
+    job = {"kind": "SparkJob", "name": "j", "connections": {}, "steps": [], "outputs": [],
+           "runtime": {"platform": {"type": "local"}}}
+    keyed = {**job, "runtime": {**job["runtime"], "state": {"job_key": "daily"}}}
+    for found, options in ((job, {"job_key": "2026-12-01"}), (job, {"state_lock_policy": "wait"}), (keyed, {})):
+        args = arguments(interval=None, **options)
+        assert run_module._drive_one(found, {}, args, {}, {}, lock=None, outcome={}, leases=None) == 2
+    assert [record.getMessage() for record in caplog.records] == [
+        "--job-key needs a persistent runtime.state (sqlite or connection): an in-memory store forgets the key",
+        "--state-lock-policy and --state-lock-timeout need a persistent runtime.state (sqlite or connection)",
+        "runtime.state.job_key needs a persistent runtime.state (sqlite or connection): an in-memory store forgets "
+        "the key"]
 
 
 def test_validate_analyze_plans_the_jobs_internal_shape(capsys):

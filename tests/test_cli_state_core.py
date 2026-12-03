@@ -39,11 +39,12 @@ def test_streamwright_state_reads_and_settles_a_spark_job_s_batches_without_the_
     capsys.readouterr()
     assert core_main(["state", "list", "--url", url, "--json"]) == 0
     (listed,) = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert (listed["job"], listed["job_id"], listed["status"]) == ("sparkjob", "sparkjob-00000001", "completed")
-    assert core_main(["state", "show", "--url", url, "sparkjob-00000001"]) == 0
-    assert json.loads(capsys.readouterr().out)["sequence"] == 1
+    job_id = listed["job_id"]
+    assert (listed["job"], listed["status"]) == ("sparkjob", "completed") and job_id.startswith("sparkjob-")
+    assert core_main(["state", "show", "--url", url, job_id]) == 0
+    assert json.loads(capsys.readouterr().out)["sequence"] == int(job_id[-8:])
     assert core_main(["state", "leases", "--url", url, "--job", "sparkjob"]) == 0
-    assert "<job>" in capsys.readouterr().out
+    assert "no lease of sparkjob is held" in capsys.readouterr().out          # released when the run ended
     assert core_main(["state", "purge", "--url", url, "--job", "sparkjob", "--older-than", "0s"]) == 0
     assert "purged 1" in capsys.readouterr().out
     assert core_main(["state", "check", "--url", url]) == 0
@@ -60,6 +61,16 @@ def test_sqlite_state_resolves_relative_to_job_directory_not_current_directory(t
     store.initialize()
     assert (job_dir / "state.sqlite").is_file()
     assert not (cwd / "state.sqlite").exists()
+
+
+def test_a_job_without_runtime_state_keeps_its_batches_in_memory_as_a_duckdbjob_does():
+    for runtime in ({"platform": {"type": "local"}},
+                    {"platform": {"type": "standalone"}, "state": {"ttl_seconds": 60}}):
+        store = state_cli.open_store({"runtime": runtime}, {}, {}, None)
+        store.prepare(migrate=True)
+        assert store.target == "sqlite in memory (no runtime.state)"
+        assert Runner("sparkjob", store, SimpleNamespace(
+            execute=lambda ctx, manifest, done, hooks: ExecutionResult())).run() == 0
 
 
 def test_remote_job_rejects_relative_sqlite_state():

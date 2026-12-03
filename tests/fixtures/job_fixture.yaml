@@ -299,7 +299,7 @@ outputs:
         layout: "{client_id}/dt={event_date:%Y-%m-%d}"
         file_name: "{client_id}_{event_date:%Y%m%d}_orders_{today}.csv.gz"
         max_splits: 500
-    sql: "SELECT client_id, event_date, event_ts, amo_id, revenue FROM tagged_orders"
+    sql: "SELECT client_id, event_date, event_ts, click_id, revenue FROM tagged_orders"
 
   # ============================================================================
   # OUTPUT 4: Upsert Batch Metrics into Operational Ingest Audit Ledger

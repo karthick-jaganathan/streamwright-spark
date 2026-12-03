@@ -20,13 +20,12 @@ copied from a remote manifest's folder) and the typed empty frame of a stream th
 """
 
 import os
-import posixpath
 import re
 import tempfile
 from types import MappingProxyType
 
 from streamwright.core.jobs.manifest import JobError, manifest_directory
-from streamwright.spark.launchers.common import FOLDER_READERS
+from streamwright.spark.launchers.common import FOLDER_READERS, remote_join
 
 __all__ = ["empty_frame", "source_folder"]
 
@@ -47,7 +46,9 @@ def source_folder(step, job_location):
     path, manifest = step["source"], str(job_location or "")
     remote = path if _REMOTE.match(path) else None
     if remote is None and not os.path.isabs(path) and _REMOTE.match(manifest):
-        remote = _remote_join(manifest, path, step)
+        remote = remote_join(manifest, path)
+        if remote is None:
+            raise JobError("step %s: source %r is outside the bucket of the job" % (step["name"], path))
     if remote is not None:
         reader = FOLDER_READERS.get(remote.split("://", 1)[0])
         if reader is None:
@@ -65,17 +66,6 @@ def source_folder(step, job_location):
         raise JobError("step %s: source %r is not a folder (relative paths start at the job's folder)" % (
             step["name"], step["source"]))
     return path
-
-
-def _remote_join(manifest, relative, step):
-    """`relative` under the folder of the remote manifest `manifest` (a folder URI ends with /), as a URI."""
-    scheme, _, rest = manifest.partition("://")
-    bucket, _, key = rest.partition("/")
-    folder = key.rstrip("/") if key.endswith("/") or not key.endswith((".yaml", ".yml")) else posixpath.dirname(key)
-    joined = posixpath.normpath(posixpath.join(folder, relative))
-    if joined.startswith(".."):
-        raise JobError("step %s: source %r is outside the bucket of the job" % (step["name"], relative))
-    return "%s://%s/%s" % (scheme, bucket, joined)
 
 
 def empty_frame(spark, columns):

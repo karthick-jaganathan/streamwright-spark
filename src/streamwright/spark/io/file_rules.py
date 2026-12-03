@@ -33,6 +33,7 @@ from streamwright.core.jobs.ingest import (
     normalize_columns,
     normalize_row_index,
 )
+from streamwright.core.jobs.path_windows import window_problems
 from streamwright.core.sdk.contract import EngineCapabilities, OperationKind
 
 __all__ = ["CAPABILITIES", "OPTION_NAMES", "READ_OPTIONS", "WRITE_OPTIONS", "check_read", "check_write"]
@@ -135,6 +136,7 @@ def check_read(arguments):
             problems.append("invalid path_pattern regex")
     problems.extend(_check_groups(arguments.get("column_groups")))
     problems.extend(_check_row_index(arguments.get("row_index")))
+    problems.extend(window_problems(arguments))
     if not problems and isinstance(columns, (list, tuple, dict)):
         index = normalize_row_index(arguments.get("row_index"))
         mappings, _ = normalize_columns(columns)
@@ -197,6 +199,10 @@ CAPABILITIES: Final = EngineCapabilities(
                     "format",
                     "options",
                     "on_missing",
+                    "days",
+                    "hours",
+                    "folders",
+                    "timezone",
                     "schema_mode",
                     "columns",
                     "column_groups",

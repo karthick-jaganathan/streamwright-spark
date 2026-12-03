@@ -29,6 +29,7 @@ import pytest
 
 from streamwright.core.jobs import Runner, WriteReceipt, calls
 from streamwright.core.jobs.apply.delivery import Applier, apply_calls
+from streamwright.core.jobs.call_cache import call_caches
 from streamwright.core.jobs.grammar import to_internal
 from streamwright.core.jobs.manifest import JobError
 from streamwright.core.jobs.policy import TransientError
@@ -154,6 +155,15 @@ def test_a_source_connector_call_step_validates(fakesrc):
     assert report.valid, [str(i) for i in report.issues if i.severity == "error"]
 
 
+def test_a_call_step_takes_a_cache_and_validate_checks_it(fakesrc):
+    job = _job()
+    job["steps"][0]["cache"] = {"scope": "store", "ttl": "6h", "stale": "30m"}
+    report = validate(job)
+    assert report.valid, [str(i) for i in report.issues if i.severity == "error"]
+    job["steps"][0]["cache"] = {"scope": "store"}
+    assert any("needs a ttl" in issue.message for issue in validate(job).issues if issue.severity == "error")
+
+
 def test_call_records_runs_the_connector_through_the_shared_path(fakesrc):
     step = {"name": "rows", "connection": "src", "service": "data", "method": "list",
             "arguments": {"query": "SELECT 1"}}
@@ -173,6 +183,27 @@ def test_a_source_call_step_loads_its_records_into_a_dataframe(fakesrc):
     frame = executor._step(None, to_internal(_job())["steps"][0])
     assert [json.loads(line) for line in frame.lines] == list(RECORDS)
     assert [len(chunk) for chunk in spark.sparkContext.chunks] == [1, 1]   # loaded page_size records at a time
+
+
+def test_a_cached_call_step_replays_its_records_and_keeps_its_bookmarks(fakesrc, monkeypatch):
+    reads = []
+
+    def read(self, operation, arguments, context):
+        reads.append(1)
+        yield list(RECORDS)
+
+    adapter = importlib.import_module("tests.test_call_steps")         # the module the connector's adapter is in
+    monkeypatch.setattr(adapter.FakeSession, "read", read)
+    job = to_internal(_job())
+    step = dict(job["steps"][0], cache={"scope": "session"})
+    executor = SparkExecutor(FakeSpark(), {"name": "ads", "steps": [], "outputs": []}, {}, {}, config={}, limits={},
+                             declared_connections=_declared(), secrets={"tok": "secret-value"})
+    with call_caches():
+        first = [json.loads(line) for line in executor._step(None, step).lines]
+        carried = dict(executor.carry)
+        again = [json.loads(line) for line in executor._step(None, step).lines]
+    assert first == again == list(RECORDS) and len(reads) == 1          # the second time from the cache
+    assert executor.carry == carried and "bookmarks:rows" in carried
 
 
 class ReportSession(FakeSession):
@@ -532,6 +563,16 @@ def test_a_spark_apply_output_validates_and_its_rows_are_applied_through_the_sha
     assert [(row["status"], row["result"]["id"]) for row in outbox] == [
         ("applied", "acc-1/e-0/2"), ("applied", "acc-1/e-1/2"), ("applied", "acc-1/e-2/1")]     # chunks of 2
     assert applier.counts == {"push": {"applied": 3, "failed": 0}}
+
+
+def test_a_spark_output_cannot_read_an_apply_outputs_results(ledger_api):
+    job = _apply_job()
+    job["connections"]["out"] = {"provider": "files", "roots": ["/tmp"]}
+    job["outputs"].append({"name": "processed", "connection": "out", "path": "/tmp/processed", "format": "parquet",
+                           "mode": "overwrite", "sql": "SELECT count(*) AS applied FROM push"})
+    report = validate(job)
+    assert any(issue.code == "unsupported-reference" and "SparkJob output cannot read" in issue.message
+               for issue in report.issues if issue.severity == "error"), [str(i) for i in report.issues]
 
 
 @pytest.fixture(scope="module")

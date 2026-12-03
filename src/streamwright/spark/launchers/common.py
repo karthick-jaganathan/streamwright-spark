@@ -19,6 +19,7 @@
 
 import hashlib
 import os
+import posixpath
 from importlib import import_module
 from types import MappingProxyType
 
@@ -30,6 +31,7 @@ __all__ = [
     "MANIFEST_READERS",
     "conf_args",
     "jar_args",
+    "remote_join",
     "resolve_job_location",
     "sha256_file",
     "stage",
@@ -68,6 +70,20 @@ def resolve_job_location(path):
     if location.startswith("s3://") and location.endswith("/"):
         return location + "job.yaml"
     return location
+
+
+def remote_join(manifest, relative):
+    """
+    `relative` under the folder of the remote manifest `manifest` (a folder URI ends with /), as a URI: what a relative
+    path of a remote job (a `source:` folder, a macro file) names; None when it leaves the bucket.
+    """
+    scheme, _, rest = manifest.partition("://")
+    bucket, _, key = rest.partition("/")
+    folder = key.rstrip("/") if key.endswith("/") or not key.endswith((".yaml", ".yml")) else posixpath.dirname(key)
+    joined = posixpath.normpath(posixpath.join(folder, relative))
+    if joined.startswith(".."):
+        return None
+    return "%s://%s/%s" % (scheme, bucket, joined)
 
 
 def sha256_file(path):

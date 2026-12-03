@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS reporting.file_event_audit_stg (LIKE reporting.file_e
 
 INSERT INTO ingest.canonical_columns (dataset, name, type) VALUES
     ('orders', 'order_id', 'string'), ('orders', 'event_ts', 'timestamp'),
-    ('orders', 'amo_id', 'string'), ('orders', 'revenue', 'double'), ('orders', 'cart_additions', 'int'),
+    ('orders', 'click_id', 'string'), ('orders', 'revenue', 'double'), ('orders', 'cart_additions', 'int'),
     ('orders', 'custom_event_1', 'int'), ('orders', 'std_event_1', 'int')
 ON CONFLICT DO NOTHING;
 
@@ -39,12 +39,12 @@ ON CONFLICT DO NOTHING;
 INSERT INTO ingest.column_mappings (dataset, prefix, header, canonical, type, required) VALUES
     ('orders', 's3://acme-landing/clientA/', 'order id',        'order_id',       'string',    true),
     ('orders', 's3://acme-landing/clientA/', 'timestamp',       'event_ts',       'timestamp', true),
-    ('orders', 's3://acme-landing/clientA/', 'AMO ID (evar8)',  'amo_id',         'string',    false),
+    ('orders', 's3://acme-landing/clientA/', 'Click ID (dim8)',  'click_id',         'string',    false),
     ('orders', 's3://acme-landing/clientA/', 'revenue',         'revenue',        'double',    false),
     ('orders', 's3://acme-landing/clientA/', 'cart additions',  'std_event_1',    'int',       false),
     ('orders', 's3://acme-landing/clientB/', 'OrderId',         'order_id',       'string',    true),
     ('orders', 's3://acme-landing/clientB/', 'timestamp',       'event_ts',       'timestamp', true),
-    ('orders', 's3://acme-landing/clientB/', 'AMO_ID (evar18)', 'amo_id',         'string',    false),
+    ('orders', 's3://acme-landing/clientB/', 'Click_ID (dim18)', 'click_id',         'string',    false),
     ('orders', 's3://acme-landing/clientB/', 'Revenue',         'revenue',        'double',    false),
     ('orders', 's3://acme-landing/clientB/', 'CartAdditions',   'custom_event_1', 'int',       false)
 ON CONFLICT DO NOTHING;

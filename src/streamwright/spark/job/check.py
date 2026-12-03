@@ -21,6 +21,7 @@ import re
 
 from streamwright.core.jobs.check import check_job as check_shared_job
 from streamwright.core.jobs.check.rules import RESERVED_NAMES
+from streamwright.core.jobs.lookups.work import as_written
 from streamwright.spark.job.rules import SparkRules
 
 __all__ = ["NAME", "RESERVED_NAMES", "check_job"]
@@ -28,9 +29,16 @@ __all__ = ["NAME", "RESERVED_NAMES", "check_job"]
 NAME = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 
 
-def check_job(job, adapters, launchers=None):
-    """(errors, warnings) of `job` as text, for the Spark CLI; the checks run in core with the Spark rules."""
+def check_job(job, adapters, launchers=None, *, written=None):
+    """
+    (errors, warnings) of `job` as text, for the Spark CLI; the checks run in core with the Spark rules. `written`: the
+    job as written (`job` its translation), where the problems are told.
+    """
     issues = check_shared_job(job, SparkRules(adapters, launchers))
+    if written is not None:
+        told = as_written(written, job)
+        for issue in issues:
+            issue.path, issue.message = told(issue.path, issue.message)
     return (
         [str(issue) for issue in issues if issue.severity == "error"],
         [str(issue) for issue in issues if issue.severity == "warning"],

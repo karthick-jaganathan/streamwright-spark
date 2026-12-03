@@ -119,6 +119,13 @@ class StepRuntime:
         path = self.spark._jvm.org.apache.hadoop.fs.Path(uri)
         return path, path.getFileSystem(self.spark._jsc.hadoopConfiguration())
 
+    def folders(self, uri):
+        """The names of the folders right under `uri` (none when it does not exist)."""
+        path, fs = self._fs(uri)
+        if not fs.exists(path):
+            return []
+        return [status.getPath().getName() for status in fs.listStatus(path) if status.isDirectory()]
+
     def exists(self, uri):
         path, fs = self._fs(uri)
         if any(ch in uri for ch in "*?["):

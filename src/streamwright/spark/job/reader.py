@@ -23,5 +23,6 @@ from streamwright.spark.launchers.common import MANIFEST_READERS, resolve_job_lo
 __all__ = ["load_job", "resolve_job_location"]
 
 
-def load_job(path, overlays=()):
-    return load_manifest(path, overlays=overlays, readers=MANIFEST_READERS)
+def load_job(path, overlays=(), *, written=False):
+    """The manifest at `path` with `overlays` merged, its work in the engines' shape (`written`: as written)."""
+    return load_manifest(path, overlays=overlays, readers=MANIFEST_READERS, written=written)
