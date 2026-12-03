@@ -89,7 +89,7 @@ def run(args):
         return 2
     used = sorted({c["provider"] for c in job["connections"].values()})
     distributions = {entry["name"]: entry.get("distribution") for entry in plugins.discover(plugins.CONNECTORS)}
-    driver_only = [distributions.get(p) or components.package_name(p) for p in used if p not in adapters]
+    driver_only = {distributions.get(p) or components.package_name(p): p for p in used if p not in adapters}
     jars = dict(item.split("=", 1) for item in args.jar)
     try:
         python_env = None
